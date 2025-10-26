@@ -1,0 +1,118 @@
+# This yaml file is defined for configuring with dependencies for master and workers node.  
+
+- name: Change hostname for master and workers node 
+  hosts: "master, workers"
+  vars_files:
+  - ./env.yml
+  gather_facts: no
+  tasks:
+  - name: changing hostname for master node
+    hostname:
+      name: kmaster.example.com
+    when: inventory_hostname == "master"
+
+  - name: changing hostname for worker1 node
+    hostname:
+      name: kworker1.example.com
+    when: inventory_hostname == "kworker1"
+
+  - name: changing hostname for worker2 node
+    hostname:
+       name: k8s-worker2.example.com
+    when: inventory_hostname == "worker2"
+
+  - name: Adding maste node in /etc/hosts file 
+    lineinfile: 
+      dest: /etc/hosts
+      line: "{{ master_addr}} kmaster.example.com kmaster"
+
+  - name: Adding worker1 node in /etc/hosts file 
+    lineinfile: 
+      dest: /etc/hosts
+      line: "{{ worker_addr }} kworker1.example.com kworker1"
+
+  - name: Adding worker2 node in /etc/hosts file 
+    lineinfile: 
+       dest: /etc/hosts
+       line: "{{ worker_node2 }} k8s-worker2.example.com k8s-worker2"
+
+  - name: Disable swam in /etc/fstabe
+    shell: sed -i '/swap/s/^/#/g' /etc/fstab && swapoff -a 
+
+  - name: Disable SeLinux 
+    shell: sed -i 's/^SELINUX=enforcing$/SELINUX=permissive/' /etc/selinux/config && setenforce 0
+
+  - name: Stop and disable firewalld serivces 
+    shell: systemctl stop firewalld && systemctl disable firewalld
+
+  - name: load br_netfilter module
+    shell: modprobe br_netfilter
+
+  - name: Installing dependency packages in master and workers node
+    dnf:
+      name: "{{ item }}"
+      state: present
+    with_items: "{{ pre_packages }}"
+
+  - name: Add docker repo into yum repository
+    get_url:
+      url: https://download.docker.com/linux/centos/docker-ce.repo
+      dest: /etc/yum.repos.d/docer-ce.repo
+
+  - name: upgrade all packages
+    dnf:
+      name: '*'
+      state: present
+
+  - name: Installing docker in master and workers node
+    dnf: 
+      name: "{{ item }}"
+      state: present
+    with_items: "{{ container_runtime }}"
+
+  - name: Configure and enable containerd daemon
+    shell: 
+      cmd: |
+        systemctl start containerd
+        systemctl enable 
+        containerd config default > /etc/containerd/config.toml
+        sed -i 's/\(SystemdCgroup[[:space:]]*=[[:space:]]*\)false/\1true/' /etc/containerd/config.toml
+        systemctl restart containerd
+        
+
+  # Installing Kubernetes components in master and workers node
+  - name: Adding Kubernetes repo 
+    shell: 
+      cmd: | 
+        cat <<EOF | sudo tee /etc/yum.repos.d/kubernetes.repo
+        [kubernetes]
+        name=Kubernetes
+        baseurl=https://pkgs.k8s.io/core:/stable:/v1.34/rpm/
+        enabled=1
+        gpgcheck=1
+        gpgkey=https://pkgs.k8s.io/core:/stable:/v1.34/rpm/repodata/repomd.xml.key
+        exclude=kubelet kubeadm kubectl cri-tools kubernetes-cni
+        EOF
+
+  - name: Installing Kubeadm, kubeclt and kubelet
+    dnf:
+      name: "{{ item }}"
+      disable_excludes: 'kubernetes'
+      state: present
+    with_items: "{{ kube_packages }}"
+    become: true
+
+  - name: Enable kubelet
+    shell:
+      cmd: |
+        systemctl enable --now kubelet
+
+  - name: Enable ipv4 packet forwarding
+    shell:
+      cmd: |
+        cat > /etc/sysctl.d/k8s.conf << EOF 
+        net.ipv4.ip_forward = 1
+        EOF
+        sysctl --system
+
+# Next Intializing Kubernetes cluster in Master node 

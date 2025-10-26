@@ -1,0 +1,43 @@
+- name: Preparing kubernetes master node 
+  hosts: master
+  vars_files:
+  - ./env.yml
+  gather_facts: no
+  tasks:
+  - name: intializing kubernetes cluster
+    shell: 
+      cmd: | 
+        kubeadm init --pod-network-cidr={{ cidr_v }} --apiserver-advertise-address={{ master_addr }}
+
+  - name: create kube directory in root's home directory
+    shell:
+      cmd: |
+        mkdir mkdir -p $HOME/.kube
+        cp -i /etc/kubernetes/admin.conf $HOME/.kube/config
+        chown $(id -u):$(id -g) $HOME/.kube/config
+        export KUBECONFIG=/etc/kubernetes/admin.conf
+
+  - name: Calico CNI plugins installation
+    shell:
+      cmd: |
+        kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.30.3/manifests/operator-crds.yaml
+        kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.30.3/manifests/tigera-operator.yaml
+        curl https://raw.githubusercontent.com/projectcalico/calico/v3.30.3/manifests/custom-resources.yaml -O /root
+        sed -i 's#cidr: 192.168.0.0/16#cidr: 10.244.0.0/16#' /root/custom-resources.yaml
+        kubectl apply -f /root/custom-resources.yaml
+        #kubectl apply -f "https://cloud.weave.works/k8s/net?k8s-version=$(kubectl version | base64 | tr -d '\n')"
+        # for k8s-version <1.25.0
+        #kubectl taint nodes --all node-role.kubernetes.io/master-
+        # for k8s-verson > 1.24
+        kubectl taint nodes --all node-role.kubernetes.io/control-plane-
+
+# Generating token to join worker nodes
+  - name: Joining worker node to cluster
+    shell: 
+      cmd: |  
+        kubeadm token create --print-join-command
+    register: join_token
+  - debug: msg="{{ join_token.stdout }}"
+  
+  - name: Copy join command to local file
+    local_action: copy content="{{ join_token.stdout_lines[0] }}" dest="/tmp/join_token" mode=0777
